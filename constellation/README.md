@@ -84,6 +84,22 @@ Cycles are explicitly bounded to 1–100. This engine observes local Git metadat
 and selects a local verification step; it does not run a trading service,
 connect a wallet, or apply its declared action proposals automatically.
 
+Each observed revision change opens a direct-parent question for that exact pair
+of Git object IDs. Repeating an observation keeps the question open, even after
+restart. To check pending pairs against locally available raw commit headers, run
+`./scripts/Invoke-Triad.ps1 -Cycles 1 -VerifyHistory`. This uses Git's
+`--no-replace-objects` and `--no-lazy-fetch` options.
+
+`STATE.json` retains each pair, the checker version, its parent list and the time
+of a completed check. `PASSED` means the previous revision is listed as a direct
+parent. `FAILED` means it is absent from that list. A checker error leaves the
+pair open as `CHECK_ERROR` for the next explicit verification. A pair without
+a known source remains `UNKNOWN_BASELINE`. These verdicts concern Git ancestry
+only. Source correctness and general historical review require separate evidence.
+The local state is trusted checkout data. A legacy R1.1 state can recover the
+open review it still names. Earlier requests absent from that snapshot have
+unknown coverage.
+
 Run the parser/registry check and the isolated runtime regression from PowerShell:
 
 ```powershell

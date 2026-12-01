@@ -18,14 +18,16 @@ function Invoke-TestGit([string]$Directory,[string[]]$Arguments){
     if($ExitCode -ne 0){throw ('Test fixture Git failed: '+($Arguments -join ' '))}
     return $Result
 }
-function Invoke-TestEngine([string]$Engine,[string]$Log){
+function Invoke-TestEngine([string]$Engine,[string]$Log,[switch]$VerifyHistory){
     $PreviousErrorActionPreference=$ErrorActionPreference
     try{
         # Windows PowerShell 5.1 converts expected child stderr into an ErrorRecord.
         # Preserve it in the test log and inspect the exit code; the engine itself
         # still fails closed under its own Stop preference.
         $ErrorActionPreference='Continue'
-        & $Shell -NoProfile -NonInteractive -File $Engine -Cycles 1 *> $Log
+        $EngineArgs=@('-Cycles','1')
+        if($VerifyHistory){$EngineArgs+='-VerifyHistory'}
+        & $Shell -NoProfile -NonInteractive -File $Engine @EngineArgs *> $Log
         return $LASTEXITCODE
     }finally{$ErrorActionPreference=$PreviousErrorActionPreference}
 }
@@ -68,10 +70,73 @@ try{
     Assert-Runtime (($Changed.ASTER.changed_files -join '|') -ceq ($Repeat.ASTER.changed_files -join '|')) 'The controlled file list changed.'
     Assert-Runtime ($Changed.SHELLA.selected -eq 'VERIFY_DIFF_AND_REVIEW_HISTORY' -and $Changed.SHELLA.previous_head -eq $ExpectedHead -and $Changed.SHELLA.observed_head -ne $ExpectedHead) 'SHELLA ignored changed history with the same dirty file list.'
     $ExpectedHead=$Changed.ASTER.head
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'pending.log')) -eq 0) 'Restart with an open review failed.'
+    $Pending=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    Assert-Runtime ($Pending.RACHEL.history_state -eq 'SAME_HEAD' -and $Pending.SHELLA.selected -eq 'VERIFY_DIFF_AND_REVIEW_HISTORY') 'Restart forgot the open review of the unchanged revision.'
+    Assert-Runtime ($Pending.SHELLA.history_review.status -eq 'PENDING' -and $null -eq $Pending.SHELLA.history_review.checked_at) 'An observation was recorded as a successful review.'
+    $FirstHead=$Changed.SHELLA.previous_head
+    $CommitArgs=@('-c','user.name=Local Test','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m')
+    Invoke-TestGit $Fixture ($CommitArgs+@('Intermediate, unobserved')) | Out-Null
+    $Intermediate=(Invoke-TestGit $Fixture @('rev-parse','HEAD') | Out-String).Trim()
+    Invoke-TestGit $Fixture ($CommitArgs+@('Third observed revision')) | Out-Null
+    $Third=(Invoke-TestGit $Fixture @('rev-parse','HEAD') | Out-String).Trim()
+    # A partial restore may retain the active pointer but omit its evidence.
+    # Even when HEAD moves again, keep the inconsistent receipt for recovery.
+    $OriginalPending=[IO.File]::ReadAllBytes($StatePath)
+    $Pending.history_reviews=@()
+    $Pending | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $StatePath -Encoding UTF8
+    $Broken=(Get-FileHash -LiteralPath $StatePath -Algorithm SHA256).Hash
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'orphaned.log')) -ne 0) 'A further commit silently discarded an orphaned review.'
+    Assert-Runtime ((Get-FileHash -LiteralPath $StatePath -Algorithm SHA256).Hash -ceq $Broken) 'The orphaned review was overwritten.'
+    [IO.File]::WriteAllBytes($StatePath,$OriginalPending)
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'backlog.log')) -eq 0) 'Second transition failed.'
+    $Backlog=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    Assert-Runtime (@($Backlog.history_reviews | Where-Object status -eq PENDING).Count -eq 2) 'The second transition lost the first open review.'
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'verify.log') -VerifyHistory) -eq 0) 'Direct-parent checker failed to execute.'
+    $Reviewed=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    $Positive=@($Reviewed.history_reviews | Where-Object status -eq PASSED)
+    $Negative=$Reviewed.SHELLA.history_review
+    Assert-Runtime ($Positive.Count -eq 1 -and $Positive[0].previous -ceq $FirstHead -and $Positive[0].current -ceq $ExpectedHead -and $Positive[0].parents -ccontains $FirstHead) 'The successful direct-parent review lost its inputs or evidence.'
+    Assert-Runtime ($Negative.status -eq 'FAILED' -and $Negative.previous -ceq $ExpectedHead -and $Negative.current -ceq $Third -and $Negative.parents -ccontains $Intermediate -and $Negative.parents -cnotcontains $ExpectedHead) 'The non-direct transition received an incorrect result.'
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'repeat-negative.log')) -eq 0) 'Restart after negative review failed.'
+    $Reused=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    Assert-Runtime ($Reused.SHELLA.history_review.status -eq 'FAILED' -and $Reused.SHELLA.history_review.checked_at -ceq $Negative.checked_at -and $Reused.SHELLA.history_review_action -eq 'REUSED') 'The negative result was lost or treated as success at restart.'
+    # A legacy receipt can contain a pending request, with no evidence of completion.
+    $Legacy=@{schema='HALVETH_TRIAD_RUNTIME_R1_1';ASTER=@{head=$Third};SHELLA=@{selected='REVIEW_HISTORY';previous_head=$Intermediate;observed_head=$Third}}
+    $Legacy | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $StatePath -Encoding UTF8
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'legacy.log')) -eq 0) 'Legacy review import failed.'
+    $Imported=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    Assert-Runtime ($Imported.SHELLA.history_review.status -eq 'PENDING' -and $Imported.SHELLA.history_review.previous -ceq $Intermediate) 'Legacy request incorrectly became a verified result.'
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'corrected-verify.log') -VerifyHistory) -eq 0) 'Corrected question could not be checked.'
+    $Corrected=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    Assert-Runtime ($Corrected.SHELLA.history_review.status -eq 'PASSED' -and $Corrected.SHELLA.history_review.current -ceq $Third -and $Corrected.SHELLA.history_review.checker -eq 'git-raw-direct-parent/v1') 'A different source for the same target reused the wrong verdict.'
+    $StampPattern='"checked_at"\s*:\s*"([^"]+)"'
+    $StampBefore=[regex]::Match([IO.File]::ReadAllText($StatePath),$StampPattern).Groups[1].Value
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'repeat-positive.log')) -eq 0) 'Restart after successful review failed.'
+    $Again=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    Assert-Runtime ($Again.SHELLA.history_review_action -eq 'REUSED' -and $Again.SHELLA.selected -eq 'VERIFY_DIFF' -and $Again.SHELLA.history_review.checked_at -ceq $Corrected.SHELLA.history_review.checked_at) 'The prior matching result was not used.'
+    $StampAfter=[regex]::Match([IO.File]::ReadAllText($StatePath),$StampPattern).Groups[1].Value
+    Assert-Runtime ($StampBefore -cmatch '\.\d{7}\+00:00$' -and $StampAfter -ceq $StampBefore) 'The timestamp text changed under the local time zone or at restart.'
+    $Missing='f'*40
+    $Legacy.ASTER.head=$Missing
+    $Legacy.SHELLA.observed_head=$Missing
+    $Legacy | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $StatePath -Encoding UTF8
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'missing-object.log') -VerifyHistory) -ne 0) 'Unavailable local evidence was accepted.'
+    $AfterError=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    $Unresolved=@($AfterError.history_reviews | Where-Object status -eq CHECK_ERROR)
+    Assert-Runtime ($Unresolved.Count -eq 1 -and $Unresolved[0].current -ceq $Missing -and $null -eq $Unresolved[0].checked_at -and $AfterError.SHELLA.history_review.status -eq 'FAILED') 'A missing target acquired a verdict or obscured an independent result.'
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'missing-restart.log')) -eq 0) 'Checker error prevented later observation.'
+    $AfterRestart=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    Assert-Runtime (@($AfterRestart.history_reviews | Where-Object status -eq CHECK_ERROR).Count -eq 1) 'The checker error was forgotten at restart.'
+    $ExpectedHead=$Third
     Set-Content -LiteralPath $StatePath -Value '{' -Encoding UTF8
     Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'malformed-prior.log')) -eq 0) 'Malformed prior state prevented observation.'
     $Recovered=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
     Assert-Runtime ($Recovered.RACHEL.history_state -eq 'UNREADABLE_PRIOR_STATE' -and $Recovered.SHELLA.selected -eq 'VERIFY_DIFF_AND_REVIEW_HISTORY') 'A damaged receipt silently bypassed history review.'
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'unknown-anchor.log') -VerifyHistory) -eq 0) 'Unknown anchor could not be retained.'
+    $Unknown=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    Assert-Runtime ($Unknown.SHELLA.history_review.status -eq 'UNKNOWN_BASELINE' -and $Unknown.SHELLA.selected -eq 'VERIFY_DIFF_AND_REVIEW_HISTORY') 'A later observation invented a trusted anchor.'
+    Write-Host 'HISTORY REVIEW RESTART, BACKLOG, MIGRATION, REUSE : PASS'
 
     $Before=(Get-FileHash -LiteralPath $StatePath -Algorithm SHA256).Hash
     $LedgerPath=Join-Path $Fixture '.triad-runtime/LEDGER.jsonl'
