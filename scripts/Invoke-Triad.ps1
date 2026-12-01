@@ -1,7 +1,8 @@
 param(
     [string]$Intent='improve the local HALVETH constellation',
     [ValidateRange(1,100)]
-    [int]$Cycles=3
+    [int]$Cycles=3,
+    [switch]$VerifyHistory
 )
 
 $ErrorActionPreference='Stop'
@@ -74,6 +75,97 @@ Out-Null
 
 $StatePath=Join-Path $RuntimeDir 'STATE.json'
 $LedgerPath=Join-Path $RuntimeDir 'LEDGER.jsonl'
+$Checker='git-raw-direct-parent/v1'
+$OidPattern='\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z'
+$StateSchemas=@('HALVETH_TRIAD_RUNTIME_R1','HALVETH_TRIAD_RUNTIME_R1_1','HALVETH_TRIAD_RUNTIME_R1_2')
+
+function Write-TriadState($State){
+    $TempState=Join-Path $RuntimeDir ('STATE.'+[guid]::NewGuid().ToString('N')+'.tmp')
+    try{
+        $State | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $TempState -Encoding UTF8
+        if([IO.File]::Exists($StatePath)){
+            [IO.File]::Replace($TempState,$StatePath,[System.Management.Automation.Language.NullString]::Value)
+        }else{
+            [IO.File]::Move($TempState,$StatePath)
+        }
+    }finally{
+        if([IO.File]::Exists($TempState)){[IO.File]::Delete($TempState)}
+    }
+}
+
+function Get-OrAddReview($Reviews,$Previous,$Current){
+    foreach($Review in $Reviews){
+        if($Review.current -ceq $Current -and $Review.previous -ceq $Previous){return $Review}
+    }
+    $Review=[pscustomobject]@{
+        checker=$Checker
+        previous=$Previous
+        current=$Current
+        status=if($null -eq $Previous){'UNKNOWN_BASELINE'}else{'PENDING'}
+        parents=@()
+        checked_at=$null
+    }
+    [void]$Reviews.Add($Review)
+    return $Review
+}
+
+function Read-HistoryReviews($Prior){
+    $Reviews=[System.Collections.ArrayList]::new()
+    if($Prior.schema -eq 'HALVETH_TRIAD_RUNTIME_R1_2'){
+        $Keys=[System.Collections.Generic.HashSet[string]]::new()
+        if($Prior.history_reviews -isnot [array]){throw 'History review list is missing or damaged.'}
+        foreach($Review in $Prior.history_reviews){
+            $Checked=$Review.status -cin @('PASSED','FAILED')
+            if($Review.checker -cne $Checker -or $Review.current -isnot [string] -or $Review.current -cnotmatch $OidPattern -or
+                ($null -ne $Review.previous -and ($Review.previous -isnot [string] -or $Review.previous -cnotmatch $OidPattern)) -or
+                $Review.status -cnotin @('UNKNOWN_BASELINE','PENDING','CHECK_ERROR','PASSED','FAILED') -or
+                (($Review.status -ceq 'UNKNOWN_BASELINE') -ne ($null -eq $Review.previous)) -or
+                $Review.parents -isnot [array] -or @($Review.parents | Where-Object {$_ -isnot [string] -or $_ -cnotmatch $OidPattern}).Count -or
+                ($Checked -ne ($null -ne $Review.checked_at)) -or (!$Checked -and $Review.parents.Count) -or
+                ($Checked -and (($Review.status -ceq 'PASSED') -ne ($Review.parents -ccontains $Review.previous)))){
+                throw 'Unrecognized or inconsistent local history evidence. The saved state was preserved.'
+            }
+            if(!$Keys.Add(('{0}/{1}' -f $Review.previous,$Review.current))){throw 'Duplicate history review.'}
+            if($Checked){
+                # PowerShell can deserialize ISO dates in the host's local time zone.
+                # Preserve the original checker timestamp across hosts and restarts.
+                if($Review.checked_at -is [string]){
+                    $Stamp=[DateTimeOffset]::ParseExact($Review.checked_at,'o',[Globalization.CultureInfo]::InvariantCulture)
+                }else{
+                    $Stamp=[DateTimeOffset]$Review.checked_at
+                }
+                $Review.checked_at=$Stamp.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+            }
+            [void]$Reviews.Add($Review)
+        }
+    }elseif($Prior.schema -ceq 'HALVETH_TRIAD_RUNTIME_R1_1' -and
+        $Prior.SHELLA.selected -cin @('REVIEW_HISTORY','VERIFY_DIFF_AND_REVIEW_HISTORY') -and $Prior.ASTER.head -cmatch $OidPattern){
+        $Anchor=$null
+        if($Prior.SHELLA.observed_head -ceq $Prior.ASTER.head -and $Prior.SHELLA.previous_head -cmatch $OidPattern){
+            $Anchor=$Prior.SHELLA.previous_head
+        }
+        Get-OrAddReview $Reviews $Anchor $Prior.ASTER.head | Out-Null
+    }
+    return ,$Reviews
+}
+
+function Test-DirectParent($Review){
+    # Read the immutable commit header, independent of shallow boundaries and local replacement refs.
+    $Command=@('--no-replace-objects','--no-lazy-fetch','cat-file')
+    if((Invoke-RepoGit -GitArguments ($Command+@('-t',$Review.current))) -cne 'commit'){throw 'Review target is not a commit.'}
+    $Object=Invoke-RepoGit -GitArguments ($Command+@('commit',$Review.current))
+    $Parents=@(foreach($Line in $Object){
+        if($Line -ceq ''){break}
+        if($Line.StartsWith('parent ',[StringComparison]::Ordinal)){
+            $Parent=$Line.Substring(7)
+            if($Parent -cnotmatch $OidPattern){throw 'Invalid Git parent header.'}
+            $Parent
+        }
+    })
+    $Review.parents=$Parents
+    $Review.checked_at=[DateTimeOffset]::UtcNow.ToString('o')
+    $Review.status=if($Parents -ccontains $Review.previous){'PASSED'}else{'FAILED'}
+}
 
 
 # ============================================================
@@ -245,7 +337,9 @@ function Invoke-Aster {
 function Invoke-Rachel {
 
     param(
-        $Observation
+        $Observation,
+        $Prior,
+        $Reviews
     )
 
     $Recent=@(
@@ -257,16 +351,26 @@ function Invoke-Rachel {
     $HistoryState='FIRST_OBSERVATION'
     if(Test-Path -LiteralPath $StatePath -PathType Leaf){
         $HistoryState='UNREADABLE_PRIOR_STATE'
-        try{
-            $Prior=Get-Content -LiteralPath $StatePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-            if($Prior.schema -eq 'HALVETH_TRIAD_RUNTIME_R1_1' -and
-               $Prior.ASTER.head -cmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'){
-                $PreviousHead=$Prior.ASTER.head
-                $HistoryState=if($PreviousHead -ceq $Observation.head){'SAME_HEAD'}else{'HEAD_CHANGED'}
-            }
-        }catch{
-            # A damaged local receipt cannot supply a previous source revision.
+        if($Prior.schema -cin $StateSchemas -and
+           $Prior.ASTER.head -is [string] -and $Prior.ASTER.head -cmatch $OidPattern){
+            $PreviousHead=$Prior.ASTER.head
+            $HistoryState=if($PreviousHead -ceq $Observation.head){'SAME_HEAD'}else{'HEAD_CHANGED'}
         }
+    }
+    $Review=$null
+    if($HistoryState -in @('HEAD_CHANGED','UNREADABLE_PRIOR_STATE')){
+        $Review=Get-OrAddReview $Reviews $PreviousHead $Observation.head
+    }elseif($HistoryState -eq 'SAME_HEAD'){
+        if($Prior.schema -ceq 'HALVETH_TRIAD_RUNTIME_R1_2'){
+            $Active=$Prior.SHELLA.history_review
+            if($null -ne $Active){
+                if($Active.current -cne $Observation.head){throw 'The active review targets another revision.'}
+                $Review=$Reviews | Where-Object {$_.current -ceq $Observation.head -and $_.previous -ceq $Active.previous}
+                if($null -eq $Review){throw 'The active review has no matching evidence entry.'}
+            }elseif(@($Reviews | Where-Object current -ceq $Observation.head).Count){
+                throw 'Missing active history review for this revision.'
+            }
+        }elseif($Reviews.Count){$Review=$Reviews[0]}
     }
 
     $Continuity=[ordered]@{
@@ -276,7 +380,8 @@ function Invoke-Rachel {
         recent_history=$Recent
         previous_head=$PreviousHead
         history_state=$HistoryState
-        history_review_required=($HistoryState -in @('HEAD_CHANGED','UNREADABLE_PRIOR_STATE'))
+        history_review=$Review
+        history_review_required=($null -ne $Review -and $Review.status -cne 'PASSED')
 
         counter_readings=@(
             'current state may already be valid'
@@ -312,17 +417,19 @@ function Invoke-Shella {
 
     param(
         $Observation,
-        $Continuity
+        $Continuity,
+        $ReviewAction
     )
 
     $Dirty=$Observation.changed_files.Count -gt 0
     $ReviewHistory=$Continuity.history_review_required
     if($ReviewHistory){
         $Choice=if($Dirty){'VERIFY_DIFF_AND_REVIEW_HISTORY'}else{'REVIEW_HISTORY'}
-        $Reason=if($Continuity.history_state -eq 'HEAD_CHANGED'){
-            'The observed revision changed since the previous cycle. Review the bound revisions.'
-        }else{
-            'The prior revision could not be read. Review the current history before relying on continuity.'
+        $Reason=switch($Continuity.history_review.status){
+            'PENDING' {'The direct-parent question for these revisions is still open.'}
+            'FAILED' {'The previous revision is absent from the raw parent list. Deeper ancestry is open.'}
+            'CHECK_ERROR' {'The checker could not read the required local evidence. Retry when it is available.'}
+            'UNKNOWN_BASELINE' {'The history review has no known prior revision.'}
         }
     }elseif($Dirty){
         $Choice='VERIFY_DIFF'
@@ -339,19 +446,9 @@ function Invoke-Shella {
         history_state=$Continuity.history_state
         previous_head=$Continuity.previous_head
         observed_head=$Observation.head
+        history_review=$Continuity.history_review
+        history_review_action=$ReviewAction
     }
-
-    if($Dirty){
-        Invoke-RepoGit -GitArguments @('diff','--check') | Out-Null
-        Invoke-RepoGit -GitArguments @('diff','--cached','--check') | Out-Null
-    }
-
-
-    Add-Ledger `
-        -Entity 'SHELLA' `
-        -Kind 'DECISION' `
-        -Payload $Decision
-
 
     return $Decision
 }
@@ -361,16 +458,11 @@ function Invoke-Shella {
 # TRIAD CYCLES
 # ============================================================
 
-for(
-    $i=1;
-    $i -le $Cycles;
-    $i++
-){
-
+function Invoke-TriadCycle([int]$Cycle){
     Write-Host ''
     Write-Host (
         'TRIAD // CYCLE '+
-        $i
+        $Cycle
     ) -ForegroundColor Magenta
 
 
@@ -378,22 +470,44 @@ for(
         -Intent $Intent
 
 
-    $Rachel=Invoke-Rachel `
-        -Observation $Aster
+    $Prior=$null
+    if(Test-Path -LiteralPath $StatePath -PathType Leaf){
+        $PriorText=Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8
+        try{$Prior=$PriorText | ConvertFrom-Json -ErrorAction Stop}catch{
+            # Preserve the damaged input when continuing with an unknown baseline.
+            [IO.File]::Copy($StatePath,(Join-Path $RuntimeDir ('unreadable-state.'+[guid]::NewGuid().ToString('N')+'.json')))
+        }
+        if($null -ne $Prior.schema -and $Prior.schema -cnotin $StateSchemas){
+            throw 'Unsupported saved state schema. The original state was preserved.'
+        }
+    }
+    $Reviews=Read-HistoryReviews $Prior
+    $Rachel=Invoke-Rachel -Observation $Aster -Prior $Prior -Reviews $Reviews
 
 
-    $Shella=Invoke-Shella `
-        -Observation $Aster `
-        -Continuity $Rachel
+    $Action=switch($Rachel.history_review.status){
+        'PASSED' {'REUSED'}
+        'FAILED' {'REUSED'}
+        'CHECK_ERROR' {'UNRESOLVED'}
+        'PENDING' {'QUEUED'}
+        'UNKNOWN_BASELINE' {'UNRESOLVED'}
+        default {'NONE'}
+    }
+    $Shella=Invoke-Shella -Observation $Aster -Continuity $Rachel -ReviewAction $Action
+    if($Aster.changed_files.Count){
+        Invoke-RepoGit -GitArguments @('diff','--check') | Out-Null
+        Invoke-RepoGit -GitArguments @('diff','--cached','--check') | Out-Null
+    }
 
 
     $State=[ordered]@{
 
-        schema='HALVETH_TRIAD_RUNTIME_R1_1'
+        schema='HALVETH_TRIAD_RUNTIME_R1_2'
+        history_reviews=$Reviews
 
         updated_at=(Get-Date).ToString('o')
 
-        cycle=$i
+        cycle=$Cycle
 
         intent=$Intent
 
@@ -405,11 +519,28 @@ for(
     }
 
 
-    $State |
-    ConvertTo-Json -Depth 15 |
-    Set-Content `
-        -LiteralPath $StatePath `
-        -Encoding UTF8
+    $CheckError=$false
+    $Waiting=@($Reviews | Where-Object {$_.status -cin @('PENDING','CHECK_ERROR')})
+    if($VerifyHistory -and $Waiting.Count){
+        # A terminated checker leaves every request durably open for a retry.
+        Write-TriadState $State
+        foreach($Review in $Waiting){
+            try{
+                Test-DirectParent $Review
+                if([object]::ReferenceEquals($Review,$Rachel.history_review)){$Action='CHECKED'}
+            }catch{
+                $Review.status='CHECK_ERROR'
+                $CheckError=$true
+                if([object]::ReferenceEquals($Review,$Rachel.history_review)){$Action='UNRESOLVED'}
+            }
+        }
+        $Rachel.history_review_required=($null -ne $Rachel.history_review -and $Rachel.history_review.status -cne 'PASSED')
+        $Shella=Invoke-Shella -Observation $Aster -Continuity $Rachel -ReviewAction $Action
+        $State.SHELLA=$Shella
+    }
+    Add-Ledger -Entity 'SHELLA' -Kind 'DECISION' -Payload $Shella
+    Write-TriadState $State
+    if($CheckError){throw 'At least one direct-parent check could not read its Git object. The affected reviews remain open as CHECK_ERROR.'}
 
 
     Write-Host (
@@ -428,6 +559,11 @@ for(
         $Shella.selected
     ) -ForegroundColor Green
 }
+
+$RunLock=[IO.File]::Open((Join-Path $RuntimeDir 'cycle.lock'),'OpenOrCreate','ReadWrite','None')
+try{
+    for($i=1; $i -le $Cycles; $i++){Invoke-TriadCycle $i}
+}finally{$RunLock.Dispose()}
 
 
 Write-Host ''
