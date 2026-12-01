@@ -80,6 +80,15 @@ try{
     $Intermediate=(Invoke-TestGit $Fixture @('rev-parse','HEAD') | Out-String).Trim()
     Invoke-TestGit $Fixture ($CommitArgs+@('Third observed revision')) | Out-Null
     $Third=(Invoke-TestGit $Fixture @('rev-parse','HEAD') | Out-String).Trim()
+    # A partial restore may retain the active pointer but omit its evidence.
+    # Even when HEAD moves again, keep the inconsistent receipt for recovery.
+    $OriginalPending=[IO.File]::ReadAllBytes($StatePath)
+    $Pending.history_reviews=@()
+    $Pending | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $StatePath -Encoding UTF8
+    $Broken=(Get-FileHash -LiteralPath $StatePath -Algorithm SHA256).Hash
+    Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'orphaned.log')) -ne 0) 'A further commit silently discarded an orphaned review.'
+    Assert-Runtime ((Get-FileHash -LiteralPath $StatePath -Algorithm SHA256).Hash -ceq $Broken) 'The orphaned review was overwritten.'
+    [IO.File]::WriteAllBytes($StatePath,$OriginalPending)
     Assert-Runtime ((Invoke-TestEngine $Engine (Join-Path $TestRoot 'backlog.log')) -eq 0) 'Second transition failed.'
     $Backlog=Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
     Assert-Runtime (@($Backlog.history_reviews | Where-Object status -eq PENDING).Count -eq 2) 'The second transition lost the first open review.'

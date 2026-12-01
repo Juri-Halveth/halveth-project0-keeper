@@ -138,6 +138,16 @@ function Read-HistoryReviews($Prior){
             }
             [void]$Reviews.Add($Review)
         }
+        # Validate the saved observation before processing a new HEAD. A newer
+        # transition must not replace an orphaned request in a partial restore.
+        $Active=$Prior.SHELLA.history_review
+        if($null -ne $Active){
+            if($Active.current -cne $Prior.ASTER.head -or !$Keys.Contains(('{0}/{1}' -f $Active.previous,$Active.current))){
+                throw 'The saved active review has no matching evidence for the saved observation.'
+            }
+        }elseif(@($Reviews | Where-Object current -ceq $Prior.ASTER.head).Count){
+            throw 'Missing active history review for the saved revision.'
+        }
     }elseif($Prior.schema -ceq 'HALVETH_TRIAD_RUNTIME_R1_1' -and
         $Prior.SHELLA.selected -cin @('REVIEW_HISTORY','VERIFY_DIFF_AND_REVIEW_HISTORY') -and $Prior.ASTER.head -cmatch $OidPattern){
         $Anchor=$null
@@ -364,11 +374,7 @@ function Invoke-Rachel {
         if($Prior.schema -ceq 'HALVETH_TRIAD_RUNTIME_R1_2'){
             $Active=$Prior.SHELLA.history_review
             if($null -ne $Active){
-                if($Active.current -cne $Observation.head){throw 'The active review targets another revision.'}
                 $Review=$Reviews | Where-Object {$_.current -ceq $Observation.head -and $_.previous -ceq $Active.previous}
-                if($null -eq $Review){throw 'The active review has no matching evidence entry.'}
-            }elseif(@($Reviews | Where-Object current -ceq $Observation.head).Count){
-                throw 'Missing active history review for this revision.'
             }
         }elseif($Reviews.Count){$Review=$Reviews[0]}
     }
