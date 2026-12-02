@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-10-28T12:38:13.717770+00:00",
+  "capturedAt": "2026-12-02T18:29:45.170543+00:00",
   "scope": "Current public owner repositories only; historical Git commits are separate",
   "value": [
     {
@@ -17,9 +17,39 @@
         "name": "main"
       },
       "isArchived": false,
+      "name": "console-only",
+      "nameWithOwner": "Juri-Halveth/console-only",
+      "url": "https://github.com/Juri-Halveth/console-only",
+      "visibility": "PUBLIC"
+    },
+    {
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "isArchived": false,
       "name": "fortuna",
       "nameWithOwner": "Juri-Halveth/fortuna",
       "url": "https://github.com/Juri-Halveth/fortuna",
+      "visibility": "PUBLIC"
+    },
+    {
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "isArchived": false,
+      "name": "gitcoin_co_30",
+      "nameWithOwner": "Juri-Halveth/gitcoin_co_30",
+      "url": "https://github.com/Juri-Halveth/gitcoin_co_30",
+      "visibility": "PUBLIC"
+    },
+    {
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "isArchived": false,
+      "name": "halveth-bio-universe",
+      "nameWithOwner": "Juri-Halveth/halveth-bio-universe",
+      "url": "https://github.com/Juri-Halveth/halveth-bio-universe",
       "visibility": "PUBLIC"
     },
     {
@@ -77,16 +107,6 @@
         "name": "main"
       },
       "isArchived": false,
-      "name": "halveth-realms",
-      "nameWithOwner": "Juri-Halveth/halveth-realms",
-      "url": "https://github.com/Juri-Halveth/halveth-realms",
-      "visibility": "PUBLIC"
-    },
-    {
-      "defaultBranchRef": {
-        "name": "main"
-      },
-      "isArchived": false,
       "name": "halveth-scarlet",
       "nameWithOwner": "Juri-Halveth/halveth-scarlet",
       "url": "https://github.com/Juri-Halveth/halveth-scarlet",
@@ -120,6 +140,26 @@
       "name": "halveth-unreal",
       "nameWithOwner": "Juri-Halveth/halveth-unreal",
       "url": "https://github.com/Juri-Halveth/halveth-unreal",
+      "visibility": "PUBLIC"
+    },
+    {
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "isArchived": false,
+      "name": "jbl-owner-external-witness-20260901",
+      "nameWithOwner": "Juri-Halveth/jbl-owner-external-witness-20260901",
+      "url": "https://github.com/Juri-Halveth/jbl-owner-external-witness-20260901",
+      "visibility": "PUBLIC"
+    },
+    {
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "isArchived": false,
+      "name": "jbl-wan-proof",
+      "nameWithOwner": "Juri-Halveth/jbl-wan-proof",
+      "url": "https://github.com/Juri-Halveth/jbl-wan-proof",
       "visibility": "PUBLIC"
     },
     {
@@ -176,10 +216,20 @@
       "defaultBranchRef": {
         "name": "main"
       },
-      "isArchived": false,
+      "isArchived": true,
       "name": "mein-lernportal",
       "nameWithOwner": "Juri-Halveth/mein-lernportal",
       "url": "https://github.com/Juri-Halveth/mein-lernportal",
+      "visibility": "PUBLIC"
+    },
+    {
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "isArchived": false,
+      "name": "sync-paarwege",
+      "nameWithOwner": "Juri-Halveth/sync-paarwege",
+      "url": "https://github.com/Juri-Halveth/sync-paarwege",
       "visibility": "PUBLIC"
     }
   ]
