@@ -15,9 +15,9 @@ $Names=@(
 )
 
 foreach($Required in @(
-    'ASTER',
-    'RACHEL',
-    'SHELLA'
+    'OBSERVATION',
+    'CONTINUITY',
+    'DECISION'
 )){
 
     if($Names -notcontains $Required){
@@ -47,6 +47,6 @@ if($Errors.Count -gt 0){
 
 Write-Host 'TRIAD REGISTRY : PASS' -ForegroundColor Green
 Write-Host 'ENGINE PARSER  : PASS' -ForegroundColor Green
-Write-Host 'ASTER           : PASS' -ForegroundColor Green
-Write-Host 'RACHEL          : PASS' -ForegroundColor Green
-Write-Host 'SHELLA          : PASS' -ForegroundColor Green
+Write-Host 'OBSERVATION           : PASS' -ForegroundColor Green
+Write-Host 'CONTINUITY          : PASS' -ForegroundColor Green
+Write-Host 'DECISION          : PASS' -ForegroundColor Green

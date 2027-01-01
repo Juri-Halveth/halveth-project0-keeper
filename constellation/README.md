@@ -1,45 +1,12 @@
-# HALVETH TRIAD
+# HALVETH · Project state
 
-ASTER + RACHEL + SHELLA
+| Role | Input | Result |
+| --- | --- | --- |
+| OBSERVATION | Local Git checkout | Current branch, commit and paths with changes |
+| CONTINUITY | Observation and previous state | Changes since the previous cycle and pending reviews |
+| DECISION | Observation and review history | Required checks and review status |
 
-```text
-ASTER
-  |
-  v
-OBSERVE
-  |
-  v
-RACHEL
-  |
-  v
-CONTINUITY
-  |
-  v
-SHELLA
-  |
-  v
-DECISION
-  |
-  v
-ACTION
-  |
-  v
-VERIFY
-  |
-  +-------> ASTER
-```
-
-## Meaning
-
-ASTER observes.
-
-RACHEL preserves continuity and counter-readings.
-
-SHELLA chooses and executes within delegated authority.
-
-None of the three replaces the others.
-
-Every cycle returns its result to the other two.
+Runtime R1_3 writes functional role keys. For earlier schemas, the importer reads the object with a head field and the object with a selected action. It rejects ambiguous records. Previous sample snapshots are available in the Git history. Runtime records stay local in .triad-runtime/.
 
 ## Core invariants
 

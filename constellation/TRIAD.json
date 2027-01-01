@@ -15,7 +15,7 @@
                        "LOCAL \u003e REMOTE WHEN EQUIVALENT"
                    ],
     "entities":  {
-                     "ASTER":  {
+                     "OBSERVATION":  {
                                    "role":  "OBSERVATION",
                                    "function":  [
                                                     "observe current state",
@@ -33,7 +33,7 @@
                                            ],
                                    "output":  "OBSERVATION"
                                },
-                     "RACHEL":  {
+                     "CONTINUITY":  {
                                     "role":  "CONTINUITY",
                                     "function":  [
                                                      "preserve context",
@@ -51,7 +51,7 @@
                                             ],
                                     "output":  "CONTINUITY"
                                 },
-                     "SHELLA":  {
+                     "DECISION":  {
                                     "role":  "DECISION",
                                     "function":  [
                                                      "evaluate available actions",
