@@ -77,7 +77,7 @@ $StatePath=Join-Path $RuntimeDir 'STATE.json'
 $LedgerPath=Join-Path $RuntimeDir 'LEDGER.jsonl'
 $Checker='git-raw-direct-parent/v1'
 $OidPattern='\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z'
-$StateSchemas=@('HALVETH_TRIAD_RUNTIME_R1','HALVETH_TRIAD_RUNTIME_R1_1','HALVETH_TRIAD_RUNTIME_R1_2')
+$StateSchemas=@('HALVETH_TRIAD_RUNTIME_R1','HALVETH_TRIAD_RUNTIME_R1_1','HALVETH_TRIAD_RUNTIME_R1_2','HALVETH_TRIAD_RUNTIME_R1_3')
 
 function Write-TriadState($State){
     $TempState=Join-Path $RuntimeDir ('STATE.'+[guid]::NewGuid().ToString('N')+'.tmp')
@@ -111,7 +111,7 @@ function Get-OrAddReview($Reviews,$Previous,$Current){
 
 function Read-HistoryReviews($Prior){
     $Reviews=[System.Collections.ArrayList]::new()
-    if($Prior.schema -eq 'HALVETH_TRIAD_RUNTIME_R1_2'){
+    if($Prior.schema -cin @('HALVETH_TRIAD_RUNTIME_R1_2','HALVETH_TRIAD_RUNTIME_R1_3')){
         $Keys=[System.Collections.Generic.HashSet[string]]::new()
         if($Prior.history_reviews -isnot [array]){throw 'History review list is missing or damaged.'}
         foreach($Review in $Prior.history_reviews){
@@ -140,21 +140,21 @@ function Read-HistoryReviews($Prior){
         }
         # Validate the saved observation before processing a new HEAD. A newer
         # transition must not replace an orphaned request in a partial restore.
-        $Active=$Prior.SHELLA.history_review
+        $Active=$Prior.DECISION.history_review
         if($null -ne $Active){
-            if($Active.current -cne $Prior.ASTER.head -or !$Keys.Contains(('{0}/{1}' -f $Active.previous,$Active.current))){
+            if($Active.current -cne $Prior.OBSERVATION.head -or !$Keys.Contains(('{0}/{1}' -f $Active.previous,$Active.current))){
                 throw 'The saved active review has no matching evidence for the saved observation.'
             }
-        }elseif(@($Reviews | Where-Object current -ceq $Prior.ASTER.head).Count){
+        }elseif(@($Reviews | Where-Object current -ceq $Prior.OBSERVATION.head).Count){
             throw 'Missing active history review for the saved revision.'
         }
     }elseif($Prior.schema -ceq 'HALVETH_TRIAD_RUNTIME_R1_1' -and
-        $Prior.SHELLA.selected -cin @('REVIEW_HISTORY','VERIFY_DIFF_AND_REVIEW_HISTORY') -and $Prior.ASTER.head -cmatch $OidPattern){
+        $Prior.DECISION.selected -cin @('REVIEW_HISTORY','VERIFY_DIFF_AND_REVIEW_HISTORY') -and $Prior.OBSERVATION.head -cmatch $OidPattern){
         $Anchor=$null
-        if($Prior.SHELLA.observed_head -ceq $Prior.ASTER.head -and $Prior.SHELLA.previous_head -cmatch $OidPattern){
-            $Anchor=$Prior.SHELLA.previous_head
+        if($Prior.DECISION.observed_head -ceq $Prior.OBSERVATION.head -and $Prior.DECISION.previous_head -cmatch $OidPattern){
+            $Anchor=$Prior.DECISION.previous_head
         }
-        Get-OrAddReview $Reviews $Anchor $Prior.ASTER.head | Out-Null
+        Get-OrAddReview $Reviews $Anchor $Prior.OBSERVATION.head | Out-Null
     }
     return ,$Reviews
 }
@@ -303,10 +303,10 @@ function Add-Ledger {
 
 
 # ============================================================
-# ASTER
+# OBSERVATION
 # ============================================================
 
-function Invoke-Aster {
+function Invoke-Snapshot {
 
     param(
         [string]$Intent
@@ -331,7 +331,7 @@ function Invoke-Aster {
 
 
     Add-Ledger `
-        -Entity 'ASTER' `
+        -Entity 'OBSERVATION' `
         -Kind 'OBSERVATION' `
         -Payload $Observation
 
@@ -341,10 +341,10 @@ function Invoke-Aster {
 
 
 # ============================================================
-# RACHEL
+# CONTINUITY
 # ============================================================
 
-function Invoke-Rachel {
+function Invoke-HistoryState {
 
     param(
         $Observation,
@@ -362,8 +362,8 @@ function Invoke-Rachel {
     if(Test-Path -LiteralPath $StatePath -PathType Leaf){
         $HistoryState='UNREADABLE_PRIOR_STATE'
         if($Prior.schema -cin $StateSchemas -and
-           $Prior.ASTER.head -is [string] -and $Prior.ASTER.head -cmatch $OidPattern){
-            $PreviousHead=$Prior.ASTER.head
+           $Prior.OBSERVATION.head -is [string] -and $Prior.OBSERVATION.head -cmatch $OidPattern){
+            $PreviousHead=$Prior.OBSERVATION.head
             $HistoryState=if($PreviousHead -ceq $Observation.head){'SAME_HEAD'}else{'HEAD_CHANGED'}
         }
     }
@@ -371,8 +371,8 @@ function Invoke-Rachel {
     if($HistoryState -in @('HEAD_CHANGED','UNREADABLE_PRIOR_STATE')){
         $Review=Get-OrAddReview $Reviews $PreviousHead $Observation.head
     }elseif($HistoryState -eq 'SAME_HEAD'){
-        if($Prior.schema -ceq 'HALVETH_TRIAD_RUNTIME_R1_2'){
-            $Active=$Prior.SHELLA.history_review
+        if($Prior.schema -cin @('HALVETH_TRIAD_RUNTIME_R1_2','HALVETH_TRIAD_RUNTIME_R1_3')){
+            $Active=$Prior.DECISION.history_review
             if($null -ne $Active){
                 $Review=$Reviews | Where-Object {$_.current -ceq $Observation.head -and $_.previous -ceq $Active.previous}
             }
@@ -406,7 +406,7 @@ function Invoke-Rachel {
 
 
     Add-Ledger `
-        -Entity 'RACHEL' `
+        -Entity 'CONTINUITY' `
         -Kind 'CONTINUITY' `
         -Payload $Continuity
 
@@ -416,10 +416,10 @@ function Invoke-Rachel {
 
 
 # ============================================================
-# SHELLA
+# DECISION
 # ============================================================
 
-function Invoke-Shella {
+function Invoke-Decision {
 
     param(
         $Observation,
@@ -472,7 +472,7 @@ function Invoke-TriadCycle([int]$Cycle){
     ) -ForegroundColor Magenta
 
 
-    $Aster=Invoke-Aster `
+    $Snapshot=Invoke-Snapshot `
         -Intent $Intent
 
 
@@ -487,11 +487,26 @@ function Invoke-TriadCycle([int]$Cycle){
             throw 'Unsupported saved state schema. The original state was preserved.'
         }
     }
+    # Older snapshots used display labels as keys. Read the typed fields only.
+    if($Prior.schema -cin $StateSchemas -and $Prior.schema -cne 'HALVETH_TRIAD_RUNTIME_R1_3'){
+        $Parts=@($Prior.PSObject.Properties | Where-Object { $_.Value -is [pscustomobject] })
+        $Snapshots=@($Parts | Where-Object { $_.Value.PSObject.Properties['head'] })
+        $Decisions=@($Parts | Where-Object { $_.Value.PSObject.Properties['selected'] })
+        if($Snapshots.Count -ne 1 -or $Decisions.Count -ne 1 -or $Snapshots[0].Name -eq $Decisions[0].Name){
+            throw 'Cannot map saved observation and decision uniquely. Original state preserved.'
+        }
+        $Prior=[pscustomobject]@{
+            schema=$Prior.schema
+            OBSERVATION=$Snapshots[0].Value
+            DECISION=$Decisions[0].Value
+            history_reviews=$Prior.history_reviews
+        }
+    }
     $Reviews=Read-HistoryReviews $Prior
-    $Rachel=Invoke-Rachel -Observation $Aster -Prior $Prior -Reviews $Reviews
+    $HistoryState=Invoke-HistoryState -Observation $Snapshot -Prior $Prior -Reviews $Reviews
 
 
-    $Action=switch($Rachel.history_review.status){
+    $Action=switch($HistoryState.history_review.status){
         'PASSED' {'REUSED'}
         'FAILED' {'REUSED'}
         'CHECK_ERROR' {'UNRESOLVED'}
@@ -499,8 +514,8 @@ function Invoke-TriadCycle([int]$Cycle){
         'UNKNOWN_BASELINE' {'UNRESOLVED'}
         default {'NONE'}
     }
-    $Shella=Invoke-Shella -Observation $Aster -Continuity $Rachel -ReviewAction $Action
-    if($Aster.changed_files.Count){
+    $Decision=Invoke-Decision -Observation $Snapshot -Continuity $HistoryState -ReviewAction $Action
+    if($Snapshot.changed_files.Count){
         Invoke-RepoGit -GitArguments @('diff','--check') | Out-Null
         Invoke-RepoGit -GitArguments @('diff','--cached','--check') | Out-Null
     }
@@ -508,7 +523,7 @@ function Invoke-TriadCycle([int]$Cycle){
 
     $State=[ordered]@{
 
-        schema='HALVETH_TRIAD_RUNTIME_R1_2'
+        schema='HALVETH_TRIAD_RUNTIME_R1_3'
         history_reviews=$Reviews
 
         updated_at=(Get-Date).ToString('o')
@@ -517,11 +532,11 @@ function Invoke-TriadCycle([int]$Cycle){
 
         intent=$Intent
 
-        ASTER=$Aster
+        OBSERVATION=$Snapshot
 
-        RACHEL=$Rachel
+        CONTINUITY=$HistoryState
 
-        SHELLA=$Shella
+        DECISION=$Decision
     }
 
 
@@ -533,36 +548,36 @@ function Invoke-TriadCycle([int]$Cycle){
         foreach($Review in $Waiting){
             try{
                 Test-DirectParent $Review
-                if([object]::ReferenceEquals($Review,$Rachel.history_review)){$Action='CHECKED'}
+                if([object]::ReferenceEquals($Review,$HistoryState.history_review)){$Action='CHECKED'}
             }catch{
                 $Review.status='CHECK_ERROR'
                 $CheckError=$true
-                if([object]::ReferenceEquals($Review,$Rachel.history_review)){$Action='UNRESOLVED'}
+                if([object]::ReferenceEquals($Review,$HistoryState.history_review)){$Action='UNRESOLVED'}
             }
         }
-        $Rachel.history_review_required=($null -ne $Rachel.history_review -and $Rachel.history_review.status -cne 'PASSED')
-        $Shella=Invoke-Shella -Observation $Aster -Continuity $Rachel -ReviewAction $Action
-        $State.SHELLA=$Shella
+        $HistoryState.history_review_required=($null -ne $HistoryState.history_review -and $HistoryState.history_review.status -cne 'PASSED')
+        $Decision=Invoke-Decision -Observation $Snapshot -Continuity $HistoryState -ReviewAction $Action
+        $State.DECISION=$Decision
     }
-    Add-Ledger -Entity 'SHELLA' -Kind 'DECISION' -Payload $Shella
+    Add-Ledger -Entity 'DECISION' -Kind 'DECISION' -Payload $Decision
     Write-TriadState $State
     if($CheckError){throw 'At least one direct-parent check could not read its Git object. The affected reviews remain open as CHECK_ERROR.'}
 
 
     Write-Host (
-        'ASTER  : '+
-        $Aster.ref
+        'OBSERVATION  : '+
+        $Snapshot.ref
     ) -ForegroundColor Cyan
 
     Write-Host (
-        'RACHEL : '+
-        $Rachel.recent_history.Count+
+        'CONTINUITY : '+
+        $HistoryState.recent_history.Count+
         ' history anchors'
     ) -ForegroundColor Cyan
 
     Write-Host (
-        'SHELLA : '+
-        $Shella.selected
+        'DECISION : '+
+        $Decision.selected
     ) -ForegroundColor Green
 }
 
